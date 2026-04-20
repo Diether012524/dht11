@@ -1,0 +1,142 @@
+#include <WiFi.h>
+#include <DHT.h>
+#include <Firebase_ESP_Client.h>
+
+#include <addons/TokenHelper.h>
+
+// --------------------------------------------------------------------------------------------------
+// 1. WiFi Configuration
+// --------------------------------------------------------------------------------------------------
+#define WIFI_SSID "YOTC-FB546F"
+#define WIFI_PASSWORD "DITIRJAY152005"
+
+// --------------------------------------------------------------------------------------------------
+// 2. Firebase Configuration
+// --------------------------------------------------------------------------------------------------
+#define FIREBASE_HOST "https://temperature-1c5b6-default-rtdb.asia-southeast1.firebasedatabase.app/"
+#define FIREBASE_AUTH "AIzaSyCK8ke8mYKg6iNlvC9sb6nRUhuMa_IQAEY"
+
+// Define Firebase Data objects
+FirebaseData firebaseData;
+FirebaseAuth auth;
+FirebaseConfig config;
+
+// --------------------------------------------------------------------------------------------------
+// 3. DHT11 Sensor Configuration
+// --------------------------------------------------------------------------------------------------
+#define DHTPIN 4        // DHT11 data pin connected to ESP32 GPIO 4
+#define DHTTYPE DHT11
+
+DHT dht(DHTPIN, DHTTYPE);
+
+// --------------------------------------------------------------------------------------------------
+// 4. Timing Variables
+// --------------------------------------------------------------------------------------------------
+unsigned long sendDataPrevMillis = 0;
+const int sendInterval = 2000; // Send data every 2 seconds
+
+// --------------------------------------------------------------------------------------------------
+// Connect to WiFi
+// --------------------------------------------------------------------------------------------------
+void connectToWiFi() {
+  Serial.print("Connecting to WiFi: ");
+  Serial.println(WIFI_SSID);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+    delay(500);
+    Serial.print(".");
+    attempts++;
+  }
+  
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nWiFi connected!");
+    Serial.print("IP: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWiFi connection failed!");
+  }
+}
+
+// --------------------------------------------------------------------------------------------------
+// Read DHT11 with retry
+// --------------------------------------------------------------------------------------------------
+bool readDHT11(float &temperature, float &humidity) {
+  int retryCount = 0;
+  const int maxRetries = 3;
+  
+  while (retryCount < maxRetries) {
+    humidity = dht.readHumidity();
+    temperature = dht.readTemperature();
+    
+    if (!isnan(humidity) && !isnan(temperature)) {
+      return true;
+    }
+    retryCount++;
+    delay(100);
+  }
+  return false;
+}
+
+// --------------------------------------------------------------------------------------------------
+// Setup
+// --------------------------------------------------------------------------------------------------
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+  delay(1000);
+
+  connectToWiFi();
+
+  // Configure Firebase
+  config.database_url = FIREBASE_HOST;
+  config.signer.tokens.legacy_token = FIREBASE_AUTH;
+  
+  Firebase.begin(&config, &auth);
+  Firebase.reconnectWiFi(true);
+
+  Serial.println("Firebase Ready!");
+  Serial.println("Sending data to root path (temperature, humidity)");
+}
+
+// --------------------------------------------------------------------------------------------------
+// Loop
+// --------------------------------------------------------------------------------------------------
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    connectToWiFi();
+  }
+
+  if (millis() - sendDataPrevMillis >= sendInterval) {
+    float humidity, temperature;
+    
+    if (readDHT11(temperature, humidity)) {
+      Serial.print("T: ");
+      Serial.print(temperature, 1);
+      Serial.print("°C  H: ");
+      Serial.print(humidity, 1);
+      Serial.println("%");
+
+      // Send directly to root path as separate values (matching dashboard expectations)
+      if (Firebase.RTDB.setFloat(&firebaseData, "/temperature", temperature)) {
+        Serial.println("✓ Temperature sent");
+      } else {
+        Serial.print("✗ Temperature failed: ");
+        Serial.println(firebaseData.errorReason());
+      }
+      
+      if (Firebase.RTDB.setFloat(&firebaseData, "/humidity", humidity)) {
+        Serial.println("✓ Humidity sent");
+      } else {
+        Serial.print("✗ Humidity failed: ");
+        Serial.println(firebaseData.errorReason());
+      }
+      
+    } else {
+      Serial.println("Sensor read failed!");
+    }
+    
+    sendDataPrevMillis = millis();
+  }
+}
